@@ -42,6 +42,7 @@ export default function CalendarPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [persons, setPersons] = useState<Person[]>([]);
+  const [familyId, setFamilyId] = useState<string | null>(null);
   const [eventParticipants, setEventParticipants] = useState<Record<string, string[]>>({});
   const [viewingId, setViewingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -117,8 +118,11 @@ export default function CalendarPage() {
           setMonth(new Date(date.getFullYear(), date.getMonth(), 1));
         }
       }
-      const { data: family } = await supabase.from("persons").select("id,name").order("name");
+      const { data: family, error: familyError } = await supabase.from("persons").select("id,name,family_id").order("name");
+      if (familyError) setError("Familjeuppgifter kunde inte hämtas: " + familyError.message);
       setPersons(family ?? []);
+      const families = [...new Set((family ?? []).map(person => person.family_id).filter((id): id is string => typeof id === "string" && id.length > 0))];
+      setFamilyId(families.length === 1 ? families[0] : null);
       const { data: links } = await supabase.from("event_persons").select("event_id,person_id");
       const participants: Record<string, string[]> = {};
       for (const link of links ?? []) (participants[link.event_id] ??= []).push(link.person_id);
@@ -258,6 +262,10 @@ export default function CalendarPage() {
       setFormError("Ange rubrik och en sluttid efter starttiden.");
       return;
     }
+    if (!editingId && !familyId) {
+      setFormError("Ingen entydig familjekoppling hittades. Kontrollera din familj innan du skapar aktiviteter.");
+      return;
+    }
     setSaving(true);
     const payload = { title: title.trim(), starts_at: (allDay ? new Date(eventDate + "T00:00:00") : start).toISOString(), ends_at: (allDay ? new Date(new Date(endDate + "T00:00:00").getTime() + 86400000) : end).toISOString(), location: location.trim() || null };
     if (!editingId && repeatWeeks > 1) {
@@ -265,7 +273,7 @@ export default function CalendarPage() {
       const first = new Date(payload.starts_at);
       const rows = Array.from({ length: repeatWeeks }, (_, i) => {
         const occurrence = addDays(first, i * 7);
-        return { ...payload, starts_at: occurrence.toISOString(), ends_at: new Date(occurrence.getTime() + duration).toISOString(), source: "manual" };
+        return { ...payload, family_id: familyId, starts_at: occurrence.toISOString(), ends_at: new Date(occurrence.getTime() + duration).toISOString(), source: "manual" };
       });
       const { data: created, error: seriesError } = await supabase.from("calendar_events").insert(rows).select("id,title,starts_at,ends_at,location,category,source");
       if (seriesError || !created || created.length !== rows.length) {
@@ -295,7 +303,7 @@ export default function CalendarPage() {
     }
     const query = editingId
       ? supabase.from("calendar_events").update(payload).eq("id", editingId).in("source", ["manual", "staging_seed"])
-      : supabase.from("calendar_events").insert({ ...payload, source: "manual" });
+      : supabase.from("calendar_events").insert({ ...payload, family_id: familyId, source: "manual" });
     const { data, error: insertError } = await query.select("id,title,starts_at,ends_at,location,category,source").single();
     if (insertError || !data) {
       setFormError(insertError?.message ?? "Aktiviteten kunde inte sparas.");
